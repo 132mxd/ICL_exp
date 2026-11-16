@@ -148,6 +148,13 @@ class FixedBatchSampler:
 
     def __init__(self, batches: Sequence[Sequence[int]]) -> None:
         self.batches = [list(batch) for batch in batches]
+        if not self.batches:
+            raise ValueError("FixedBatchSampler requires at least one batch")
+        self.batch_size = len(self.batches[0])
+        if self.batch_size <= 0:
+            raise ValueError("FixedBatchSampler batches must not be empty")
+        if any(len(batch) != self.batch_size for batch in self.batches):
+            raise ValueError("FixedBatchSampler requires equal-sized batches")
 
     def __iter__(self) -> Iterator[List[int]]:
         yield from self.batches

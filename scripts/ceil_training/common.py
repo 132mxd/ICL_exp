@@ -22,6 +22,9 @@ from ..evaluation.prompts import (
 from ..example_selectors.bm25_selector import input_to_text
 
 
+OFFICIAL_DPP_JITTER = 1e-6
+
+
 def read_jsonl(path: Path) -> List[Dict[str, Any]]:
     """读取 UTF-8 JSONL 中的全部非空记录。"""
 
@@ -341,19 +344,48 @@ def official_dpp_logdets(
     set_indices: torch.Tensor,
     scale_factor: float,
 ) -> torch.Tensor:
-    """官方 CEIL conditional-DPP kernel 上各候选集合的 log|det|。"""
+    """官方 CEIL conditional-DPP kernel 上各候选集合的稳定 logdet。
 
+    Banking77 等多类别任务可能产生高度相似的候选集合，使理论上半正定的
+    DPP 子矩阵在浮点计算中变成奇异矩阵。这里统一使用 float32、显式对称化，
+    并加入很小的对角 jitter；这不改变排序目标，但可避免 ``-inf`` 继续传播
+    成 ranking loss 中的 ``nan``。
+    """
+
+    if scale_factor <= 0:
+        raise ValueError("scale_factor must be greater than zero")
+
+    query_embedding = query_embedding.float()
+    context_embeddings = context_embeddings.float()
     relevance = (context_embeddings @ query_embedding + 1.0) / 2.0
     relevance = relevance - relevance.max().detach()
     quality = torch.exp(relevance / (2.0 * scale_factor))
     similarity = (context_embeddings @ context_embeddings.T + 1.0) / 2.0
     kernel = quality[:, None] * similarity * quality[None, :]
+    kernel = (kernel + kernel.T) / 2.0
     submatrices = kernel[set_indices[:, :, None], set_indices[:, None, :]]
-    return torch.linalg.slogdet(submatrices).logabsdet
+    set_size = set_indices.shape[-1]
+    identity = torch.eye(
+        set_size, dtype=submatrices.dtype, device=submatrices.device,
+    ).unsqueeze(0)
+    stabilized = (submatrices + submatrices.transpose(-1, -2)) / 2.0
+    stabilized = stabilized + identity * OFFICIAL_DPP_JITTER
+    sign, logabsdet = torch.linalg.slogdet(stabilized)
+    if torch.any(sign <= 0) or not torch.isfinite(logabsdet).all():
+        raise FloatingPointError(
+            "Non-finite or non-positive CEIL DPP logdet after float32 jitter; "
+            "inspect candidate embeddings and set indices"
+        )
+    return logabsdet
 
 
 def official_ranking_loss(scores: torch.Tensor, margin: float = 0.02) -> torch.Tensor:
     """官方全部候选集合 pairwise margin-ranking loss。输入已按教师偏好排序。"""
+
+    if scores.ndim != 2 or scores.shape[1] < 2:
+        raise ValueError("scores must have shape [batch, at least two candidate sets]")
+    if not torch.isfinite(scores).all():
+        raise FloatingPointError("CEIL ranking scores contain NaN or infinity")
 
     maximum = scores.max(dim=-1, keepdim=True).values.detach()
     minimum = scores.min(dim=-1, keepdim=True).values.detach()

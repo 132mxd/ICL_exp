@@ -26,12 +26,14 @@ try:
         GenICLSelector,
         KATESelector,
         TransformerMeanEncoder,
+        load_case_selection,
     )
 except ImportError:
     from example_selectors import (
         DEFAULT_GENICL_E5_MODEL, DEFAULT_KATE_ENCODER, CEILEncoder,
         CEILSelector, GenICLE5Encoder, GenICLScorer, GenICLSelector,
         KATESelector, TransformerMeanEncoder,
+        load_case_selection,
     )
 
 def parse_args() -> argparse.Namespace:
@@ -45,9 +47,15 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--method",
-        choices=("zero_shot", "random", "bm25", "kate", "ceil", "genicl"),
+        choices=("zero_shot", "random", "bm25", "kate", "ceil", "genicl", "case"),
         default="zero_shot",
         help="Evaluation method (default: zero_shot).",
+    )
+    parser.add_argument(
+        "--case-selection-dir",
+        type=Path,
+        default=None,
+        help="Directory containing <dataset>_k<num_shots>.json CASE artifacts.",
     )
     parser.add_argument(
         "--num-shots",
@@ -265,6 +273,8 @@ def parse_args() -> argparse.Namespace:
             parser.error(f"--{name.replace('_', '-')} must be greater than zero")
     if args.method == "genicl" and args.genicl_checkpoint is None:
         parser.error("--method genicl requires --genicl-checkpoint")
+    if args.method == "case" and args.case_selection_dir is None:
+        parser.error("--method case requires --case-selection-dir")
     if args.output_dir is None:
         directory_name = (
             "zero_shot_baseline"
@@ -305,11 +315,13 @@ def main() -> None:
         )
     elif args.method == "ceil":
         title = f"CEIL ICL baseline ({args.num_shots}-shot, checkpoint={args.ceil_checkpoint})"
-    else:
+    elif args.method == "genicl":
         title = (
             f"GENICL ({args.num_shots}-shot, checkpoint={args.genicl_checkpoint}, "
             f"E5={args.genicl_e5_model})"
         )
+    else:
+        title = f"CASE global ICL baseline ({args.num_shots}-shot, artifacts={args.case_selection_dir})"
     print(title)
     print(f"Models:   {', '.join(args.models)}")
     print(f"Datasets: {', '.join(args.datasets)}")
@@ -326,9 +338,9 @@ def main() -> None:
                 cache_dir=args.cache_dir,
                 banking77_dir=args.banking77_dir,
                 timeout=args.timeout,
-                load_demonstrations=args.method in ("random", "bm25", "kate", "ceil", "genicl"),
+                load_demonstrations=args.method in ("random", "bm25", "kate", "ceil", "genicl", "case"),
             )
-            if args.method in ("random", "bm25", "kate", "ceil", "genicl") and len(task.demonstration_pool) < args.num_shots:
+            if args.method in ("random", "bm25", "kate", "ceil", "genicl", "case") and len(task.demonstration_pool) < args.num_shots:
                 raise ValueError(
                     f"Only {len(task.demonstration_pool)} training examples are available, "
                     f"but --num-shots is {args.num_shots}"
@@ -337,7 +349,7 @@ def main() -> None:
                 task.samples = task.samples[: args.max_samples]
             loaded_tasks.append(task)
             print(f"Loaded {len(task.samples)} evaluation samples.")
-            if args.method in ("random", "bm25", "kate", "ceil", "genicl"):
+            if args.method in ("random", "bm25", "kate", "ceil", "genicl", "case"):
                 stats = task.demonstration_filter_stats
                 print(
                     "Demonstration pool: "
@@ -466,6 +478,20 @@ def main() -> None:
         except ImportError:
             pass
 
+    # CASE 的 LLM reward 选择在独立离线阶段完成；评测阶段只加载固定示例，
+    # 从而不同答题模型可以复用完全相同的 demonstrations。
+    case_artifacts = {}
+    if args.method == "case" and loaded_tasks:
+        for task in loaded_tasks:
+            artifact = args.case_selection_dir / f"{task.name}_k{args.num_shots}.json"
+            selected, metadata = load_case_selection(artifact, task.name, args.num_shots)
+            task.precomputed_selections = [selected for _ in task.samples]
+            case_artifacts[task.name] = {"path": str(artifact), "metadata": metadata}
+            print(
+                f"Loaded CASE selection for {task.name}: {len(selected)} demonstrations, "
+                f"validation_accuracy={metadata.get('selected_validation_accuracy')}"
+            )
+
     summaries = []
     model_failures = []
     # 每个模型对应一个独立 vLLM 服务，按“模型 × 数据集”依次评测。
@@ -509,6 +535,9 @@ def main() -> None:
                 genicl_checkpoint=(
                     str(args.genicl_checkpoint) if args.genicl_checkpoint else None
                 ),
+                case_selection=(
+                    case_artifacts[task.name]["path"] if args.method == "case" else None
+                ),
             )
             summaries.append(summary)
             print(
@@ -540,6 +569,10 @@ def main() -> None:
         "genicl_candidate_pool_size": (
             args.genicl_candidate_pool_size if args.method == "genicl" else None
         ),
+        "case_selection_dir": (
+            str(args.case_selection_dir) if args.method == "case" else None
+        ),
+        "case_artifacts": case_artifacts if args.method == "case" else None,
         "datasets": list(args.datasets),
         "models": list(args.models),
         "structured_output_for_label_tasks": not args.no_structured_output,

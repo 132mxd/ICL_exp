@@ -1,6 +1,6 @@
 # 统一评测入口
 
-当前统一支持 zero-shot、random ICL、BM25 ICL、KATE ICL、CEIL ICL 和 GENICL。
+当前统一支持 zero-shot、random ICL、BM25 ICL、KATE ICL、CEIL ICL、GENICL 和 CASE。
 
 在项目根目录运行（需使用装有 requests、datasets、tqdm 的 Python 环境）：
 
@@ -104,6 +104,23 @@ python scripts/evaluate.py \
   --output-dir results/genicl_qwen_sst5
 ```
 
+CASE 先从最多 8000 条 demonstration pool 中聚类生成 100 个候选示例集合，
+再用 validation accuracy 作为 linear-bandit reward，选出一套供全部测试 query
+复用的固定 demonstrations。完整的 1/2/4/8/16-shot 流程为：
+
+```bash
+SELECTOR_MODEL=llama \
+bash scripts/run_case_pipeline.sh
+```
+
+正式主结果建议分别运行 `SELECTOR_MODEL=qwen` 和 `SELECTOR_MODEL=llama`，使 reward
+模型与最终答题模型一致；只有做 CASE 的 exemplar-reuse/迁移实验时，才设置例如
+`EVAL_MODELS="qwen llama"` 让多个模型复用同一套选择结果。
+
+选择阶段会保存 `checkpoints/case/<selector-model>/<dataset>_k<shots>.json` 和可断点
+恢复的 `.rewards.json`；评测阶段通过 `--case-selection-dir` 加载。`8000` 是原始
+demonstration pool 上限，默认 100 是 CASE bandit arms 数，二者含义不同。
+
 可用模型名称和默认服务如下：
 
 | 命令行名称 | 模型 | 默认端口 |
@@ -138,6 +155,8 @@ vLLM 服务。也支持 `python -m scripts.evaluate ...`。
 | example_selectors/kate_selector.py | KATE 句向量编码、缓存和 cosine top-k 选择器 |
 | example_selectors/ceil_selector.py | 加载 CEIL checkpoint 并执行 conditional-DPP MAP 选择 |
 | example_selectors/genicl_selector.py | E5 缩池并按 `log P(z | demo, query)` 执行 GENICL 选择 |
+| example_selectors/case_selector.py | CASE 聚类候选集合、gap-index linear bandit 与产物校验 |
+| case_selection/ | CASE validation reward 计算及可恢复的离线选择入口 |
 | ceil_training/ | EPR 初始化、LLM 监督缓存和 CEIL 集合级训练流水线 |
 | genicl_training/ | GENICL LLM feedback、KTO/LoRA 训练与独立依赖 |
 

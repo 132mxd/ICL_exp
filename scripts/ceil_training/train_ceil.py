@@ -3,7 +3,7 @@ import argparse, json, math, random
 from pathlib import Path
 import torch
 from transformers import AutoTokenizer
-from .common import (MeanEncoder, linear_warmup_decay, official_dpp_logdets,
+from .common import (OFFICIAL_DPP_JITTER, MeanEncoder, linear_warmup_decay, official_dpp_logdets,
                      official_ranking_loss, read_jsonl, split_train_validation, tokenize_texts)
 from ..example_selectors.bm25_selector import input_to_text
 
@@ -32,7 +32,13 @@ def batch_loss(model,tokenizer,rows,args,device):
 def evaluate(model,tokenizer,rows,args,device):
     model.eval(); losses=[]
     with torch.no_grad():
-        for start in range(0,len(rows),args.batch_size): losses.append(float(batch_loss(model,tokenizer,rows[start:start+args.batch_size],args,device)))
+        for start in range(0,len(rows),args.batch_size):
+            loss=batch_loss(model,tokenizer,rows[start:start+args.batch_size],args,device)
+            if not torch.isfinite(loss):
+                raise FloatingPointError(
+                    f"Non-finite CEIL validation loss in batch starting at {start}"
+                )
+            losses.append(loss.detach().item())
     model.train(); return sum(losses)/max(1,len(losses))
 
 def main():
@@ -59,14 +65,21 @@ def main():
         rng.shuffle(train_rows);model.train();losses=[]
         for start in range(0,len(train_rows),args.batch_size):
             loss=batch_loss(model,tokenizer,train_rows[start:start+args.batch_size],args,device)
-            optimizer.zero_grad();loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.0);optimizer.step();scheduler.step();losses.append(float(loss))
+            if not torch.isfinite(loss):
+                raise FloatingPointError(
+                    f"Non-finite CEIL training loss at epoch {epoch+1}, batch {start//args.batch_size+1}"
+                )
+            optimizer.zero_grad();loss.backward();torch.nn.utils.clip_grad_norm_(model.parameters(),1.0);optimizer.step();scheduler.step();losses.append(loss.detach().item())
         val=evaluate(model,tokenizer,val_rows,args,device)
+        if not math.isfinite(val):
+            raise FloatingPointError(f"Non-finite CEIL validation loss at epoch {epoch+1}")
         if val<best:
             best=val;out_enc.mkdir(parents=True,exist_ok=True);model.backbone.save_pretrained(out_enc);tokenizer.save_pretrained(out_enc)
         print(f"CEIL epoch {epoch+1}/{args.epochs}: train={sum(losses)/len(losses):.6f} validation={val:.6f} best={best:.6f}")
     training_set_size=int(rows[0]["num_shots"]);candidate_sets=len(rows[0]["set_scores"])
     metadata={"method":"ceil","implementation":"official-ceil-qwen-adapter-v1","dataset":args.dataset,"teacher_model":args.teacher_model,
       "training_set_size":training_set_size,"max_length":args.max_length,"scale_factor":args.scale_factor,"margin":args.margin,
+      "dpp_jitter":OFFICIAL_DPP_JITTER,"dpp_compute_dtype":"float32",
       "candidate_pool_size":args.candidate_pool_size,"candidate_sets":candidate_sets,"batch_size":args.batch_size,
       "training_queries":len(train_rows),"validation_queries":len(val_rows),"best_validation_loss":best,"warmup_ratio":args.warmup_ratio,
       "validation_split":"stratified" if stratified else "random","seed":args.seed}

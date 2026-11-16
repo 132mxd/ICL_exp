@@ -2,7 +2,7 @@
 
 An experiment framework for evaluating in-context learning (ICL) example
 selection with local OpenAI-compatible model servers. Implemented selectors
-include Random, BM25, KATE, CEIL, and GenICL.
+include Random, BM25, KATE, CEIL, GenICL, and CASE.
 
 ## What is included
 

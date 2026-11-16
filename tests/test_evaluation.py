@@ -12,7 +12,7 @@ from scripts.evaluation import data_utils, metrics, model_client, prompts, runne
 from scripts.evaluation.config import CMSQA_LABELS, PAWS_LABELS, SST5_LABELS
 from scripts.evaluation.task_data import TaskData
 from scripts.example_selectors import (
-    BM25Selector, CEILSelector, GenICLSelector, KATESelector, greedy_dpp_map,
+    BM25Selector, CASESelector, CEILSelector, GenICLSelector, KATESelector, greedy_dpp_map,
     latent_description,
     select_random_examples,
 )
@@ -58,6 +58,23 @@ class FakeGenICLScorer:
 
         # 最终排序必须由公式（11）决定，而不是由 E5 相似度决定。
         return np.asarray([1.0 if prompt.startswith("beta") else 0.1 for prompt in prompts])
+
+
+class FakeCASEEncoder:
+    """让两组候选形成清晰聚类，并给验证 query 提供固定方向。"""
+
+    cache_key = "fake-case-encoder-v1"
+
+    def encode(self, texts):
+        import numpy as np
+
+        vectors = {
+            "left one": [1.0, 0.0], "left two": [0.9, 0.1],
+            "left three": [0.8, 0.2], "right one": [0.0, 1.0],
+            "right two": [0.1, 0.9], "right three": [0.2, 0.8],
+            "left validation": [1.0, 0.0], "right validation": [0.0, 1.0],
+        }
+        return np.asarray([vectors[text] for text in texts], dtype=np.float32)
 
 
 class EvaluationTests(unittest.TestCase):
@@ -232,6 +249,37 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(selected[0]['id'], 'b')
         self.assertEqual(selected[0]['e5_rank'], 2)
         self.assertEqual(latent_description('toy', 3), '<toy-0><toy-1><toy-2>')
+
+    def test_case_builds_global_sets_and_selects_by_validation_reward(self):
+        pool = [
+            {'id': name.replace(' ', '_'), 'input': {'text': name}, 'gold': 'yes'}
+            for name in (
+                'left one', 'left two', 'left three',
+                'right one', 'right two', 'right three',
+            )
+        ]
+        validation = [
+            {'id': 'v1', 'input': {'text': 'left validation'}, 'gold': 'yes'},
+            {'id': 'v2', 'input': {'text': 'right validation'}, 'gold': 'no'},
+        ]
+        selector = CASESelector(
+            pool, validation, FakeCASEEncoder(), 'toy', seed=7,
+            candidate_set_count=4, top_m=2, epsilon=0.0, max_rounds=3,
+        )
+
+        # 人工 reward 偏好包含 left_three 的候选集合，检查最终选择而非聚类顺序。
+        selected, metadata = selector.select(
+            2,
+            lambda demonstrations, arm: float(
+                any(item['id'] == 'left_three' for item in demonstrations)
+            ),
+        )
+        self.assertEqual(len(selected), 2)
+        self.assertIn('left_three', [item['id'] for item in selected])
+        self.assertEqual(metadata['demonstration_pool_size'], 6)
+        self.assertEqual(metadata['candidate_set_count'], 4)
+        self.assertLessEqual(metadata['unique_arms_scored'], 4)
+        self.assertEqual([item['prompt_position'] for item in selected], [1, 2])
 
     def test_runner_keeps_failed_samples_in_denominator(self):
         # 正确、无效、异常各一条，检查 JSONL 与汇总指标一致。

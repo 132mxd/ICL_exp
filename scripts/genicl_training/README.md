@@ -39,6 +39,17 @@ envs/genicl/bin/pip install -r scripts/genicl_training/requirements.txt
 GenICL 学习的是特定 LLM 的 demonstration preference。若要分别报告 Qwen 和
 Llama 的原生 GenICL 结果，应各训练一个 checkpoint。下面以 SST-5 为例：
 
+Llama + SST-5 可以通过项目根目录下的一键脚本顺序完成偏好生成和训练，脚本不执行
+最终推理评测：
+
+```bash
+# 正式生成全量偏好并训练 20000 步。
+GPU=0 bash scripts/run_genicl_llama_sst5.sh
+```
+
+已有完整 `preferences.json` 时会自动跳过偏好生成。可用
+`FORCE_FEEDBACK=1` 强制重算偏好，或用 `FORCE_TRAIN=1` 强制重新训练。
+
 ```bash
 envs/genicl/bin/python scripts/genicl_training/train_genicl.py \
   --dataset sst5 \

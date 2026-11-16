@@ -60,10 +60,19 @@ class GenICLAlternatingTrainingTests(unittest.TestCase):
             self.assertTrue(any(local_chunk.issubset(set(batch)) for batch in plan.batches))
 
     def test_fixed_batch_sampler_replays_exact_optimizer_schedule(self):
-        batches = [[4, 1], [3], [8, 2]]
+        batches = [[4, 1], [3, 7], [8, 2]]
         sampler = FixedBatchSampler(batches)
         self.assertEqual(list(sampler), batches)
         self.assertEqual(len(sampler), 3)
+        self.assertEqual(sampler.batch_size, 2)
+
+    def test_fixed_batch_sampler_rejects_missing_or_unequal_batches(self):
+        with self.assertRaisesRegex(ValueError, "at least one batch"):
+            FixedBatchSampler([])
+        with self.assertRaisesRegex(ValueError, "must not be empty"):
+            FixedBatchSampler([[]])
+        with self.assertRaisesRegex(ValueError, "equal-sized batches"):
+            FixedBatchSampler([[0, 1], [2]])
 
     def test_schedule_is_seed_reproducible_but_query_shuffled(self):
         first = build_alternating_plan(

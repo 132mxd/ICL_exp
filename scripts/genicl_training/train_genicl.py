@@ -63,6 +63,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--save-steps", type=int, default=2000)
     parser.add_argument("--beta", type=float, default=0.1)
+    parser.add_argument(
+        "--fp16",
+        action="store_true",
+        help="使用与 GenICL 官方训练配置一致的 FP16 混合精度。",
+    )
+    parser.add_argument(
+        "--deepspeed-config",
+        type=Path,
+        default=None,
+        help="DeepSpeed JSON 配置；正式训练使用官方 ZeRO-2 结构。",
+    )
     parser.add_argument("--resume-preferences", action="store_true")
     parser.add_argument(
         "--feedback-only",
@@ -89,6 +100,8 @@ def parse_args() -> argparse.Namespace:
         parser.error(
             "--save-steps must be even so checkpoints are written only after a complete Ld/La pair"
         )
+    if args.deepspeed_config is not None and not args.deepspeed_config.is_file():
+        parser.error(f"找不到 DeepSpeed 配置：{args.deepspeed_config}")
     return args
 
 
@@ -301,7 +314,13 @@ def main() -> None:
     tokenizer = AutoTokenizer.from_pretrained(str(args.base_model))
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
-    model = AutoModelForCausalLM.from_pretrained(str(args.base_model))
+    import torch
+
+    model_dtype = torch.float16 if args.fp16 else None
+    model = AutoModelForCausalLM.from_pretrained(
+        str(args.base_model),
+        torch_dtype=model_dtype,
+    )
     model.config.use_cache = False
     peft_config = LoraConfig(
         r=32,
@@ -330,6 +349,9 @@ def main() -> None:
         logging_steps=min(100, args.save_steps),
         remove_unused_columns=False,
         gradient_checkpointing=True,
+        # LoRA 会冻结主模型参数；非重入式梯度检查点不要求输入张量本身开启梯度，
+        # 可避免 PyTorch 报告“None of the inputs have requires_grad=True”并丢失梯度。
+        gradient_checkpointing_kwargs={"use_reentrant": False},
         max_length=args.max_input_length,
         max_prompt_length=args.max_input_length - 64,
         max_completion_length=64,
@@ -338,6 +360,8 @@ def main() -> None:
         undesirable_weight=1.0,
         report_to="none",
         seed=args.seed,
+        fp16=args.fp16,
+        deepspeed=(str(args.deepspeed_config.resolve()) if args.deepspeed_config else None),
         precompute_ref_log_probs=False,
         accelerator_config={"split_batches": True},
     )
@@ -380,6 +404,8 @@ def main() -> None:
         "alternating_two_stage": True,
         "optimizer_steps_per_query_batch": 2,
         "gradient_accumulation_steps": 1,
+        "mixed_precision": "fp16" if args.fp16 else "no",
+        "deepspeed_zero_stage": 2 if args.deepspeed_config else None,
         "training_schedule": "training_schedule.json",
     }
     metadata.update(

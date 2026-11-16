@@ -3,6 +3,7 @@ import random
 import torch
 
 from scripts.ceil_training.common import (
+    OFFICIAL_DPP_JITTER,
     _balanced_sample_without_replacement,
     official_dpp_logdets,
     official_ranking_loss,
@@ -48,8 +49,27 @@ class OfficialCEILMathTests(unittest.TestCase):
         quality = torch.exp((relevance - relevance.max()) / 0.2)
         similarity = (contexts @ contexts.T + 1) / 2
         kernel = quality[:, None] * similarity * quality[None, :]
-        expected = torch.stack([torch.linalg.slogdet(kernel[idx][:, idx]).logabsdet for idx in sets])
+        expected = torch.stack([
+            torch.linalg.slogdet(
+                kernel[idx][:, idx] + torch.eye(len(idx)) * OFFICIAL_DPP_JITTER
+            ).logabsdet
+            for idx in sets
+        ])
         self.assertTrue(torch.allclose(actual, expected))
+
+    def test_official_kernel_stabilizes_rank_deficient_sets(self):
+        query = torch.tensor([1.0, 0.0], requires_grad=True)
+        # 两个完全相同的上下文会产生秩亏 DPP 子矩阵；jitter 后必须保持有限。
+        contexts = torch.tensor([[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+        sets = torch.tensor([[0, 1], [0, 2]])
+        scores = official_dpp_logdets(query, contexts, sets, 0.1)
+        self.assertTrue(torch.isfinite(scores).all())
+        scores.sum().backward()
+        self.assertTrue(torch.isfinite(query.grad).all())
+
+    def test_ranking_loss_rejects_non_finite_scores(self):
+        with self.assertRaises(FloatingPointError):
+            official_ranking_loss(torch.tensor([[0.0, float("-inf")]]), 0.02)
 
     def test_ranking_loss_uses_intermediate_candidates(self):
         good = torch.tensor([[3.0, 2.0, 1.0]], requires_grad=True)

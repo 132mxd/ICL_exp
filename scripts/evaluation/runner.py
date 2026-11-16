@@ -37,6 +37,7 @@ def evaluate_task(
     kate_max_length: Optional[int] = None,
     ceil_checkpoint: Optional[str] = None,
     genicl_checkpoint: Optional[str] = None,
+    case_selection: Optional[str] = None,
 ) -> Dict[str, Any]:
     """使用一个模型评测一个数据集，并逐样本记录预测及统计准确率。"""
 
@@ -75,7 +76,7 @@ def evaluate_task(
                     raise RuntimeError("BM25 selector was not initialized")
                 demonstrations = bm25_selector.select(sample["input"], num_shots)
                 prompt = build_icl_prompt(task.name, prompt, demonstrations)
-            elif method in ("kate", "ceil", "genicl"):
+            elif method in ("kate", "ceil", "genicl", "case"):
                 if len(task.precomputed_selections) != len(task.samples):
                     raise RuntimeError(
                         f"{method.upper()} selections were not precomputed for every evaluation sample"
@@ -117,6 +118,7 @@ def evaluate_task(
                 "num_shots": len(demonstrations),
                 "seed": seed,
                 "genicl_checkpoint": genicl_checkpoint if method == "genicl" else None,
+                "case_selection": case_selection if method == "case" else None,
                 # 保存示例 ID、输入和答案，方便复现实验并检查是否选对样本。
                 "demonstrations": demonstrations,
                 "input": sample["input"],
@@ -150,6 +152,7 @@ def evaluate_task(
         "kate_max_length": kate_max_length if method == "kate" else None,
         "ceil_checkpoint": ceil_checkpoint if method == "ceil" else None,
         "genicl_checkpoint": genicl_checkpoint if method == "genicl" else None,
+        "case_selection": case_selection if method == "case" else None,
         "answer_type": task.answer_type,
         "demonstration_filter_stats": task.demonstration_filter_stats,
         "metric": "exact_match_accuracy",

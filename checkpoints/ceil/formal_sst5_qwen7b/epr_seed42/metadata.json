@@ -1,7 +1,0 @@
-{
-  "stage": "epr",
-  "encoder_source": "bert-base-uncased",
-  "max_length": 128,
-  "training_queries": 1000,
-  "seed": 42
-}
